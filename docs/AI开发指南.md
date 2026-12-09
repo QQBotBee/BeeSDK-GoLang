@@ -29,7 +29,9 @@ bee_go_worker.exe
 - `onGroupMessage`
 - `onCommonEvent`
 
-每次回调都必须使用当前机器人 JSON 创建新的 `BeeAPI`。不要缓存上一条消息的上下文，因为 `msg_id`、`event_id`、`plugin_id` 属于单次回调。
+每次回调都应使用当前 `robotJSON` 创建新的 `BeeAPI`。易语言的「机器人」指整段回调上下文，SDK 直接保留输入原文，供 `IsQuotedMessage()`、`QuotedMessageContent()` 和 `GetGroupMessageSenderIdentity()` 使用。易语言的「机器人ID」指机器人的标识，用在接口明确要求 ID 时。
+
+先检查 `GetGroupMessageSenderIdentity()` 的错误，再依据 `0` 群成员、`1` 管理员、`2` 群主处理。失败时身份值为 `-1`。 [群消息身份 API](API参考.md#图片与群消息身份-api)
 
 ## 常用 API
 

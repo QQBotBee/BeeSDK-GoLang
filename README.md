@@ -263,6 +263,23 @@ if ok {
 }
 ```
 
+### 查询群消息发送人身份
+
+在 `onGroupMessage` 中用本次回调的 `robotJSON` 创建 `bee`，再调用：
+
+```go
+identity, err := bee.GetGroupMessageSenderIdentity()
+if err != nil {
+    _ = bee.Log(err.Error())
+    return MessageContinue
+}
+if identity == 1 || identity == 2 {
+    _ = bee.Log("收到群管理员或群主消息")
+}
+```
+
+身份值为 `0` 群成员、`1` 管理员、`2` 群主。失败时返回 `-1` 和错误。框架响应无法解析时，错误包含框架返回的原始文本。
+
 ### 发送频道消息
 
 ```go
@@ -305,7 +322,9 @@ Bee框架根目录\plugin_data\插件名称
 
 ## 上下文使用规则
 
-`BeeAPI` 保存创建时的机器人上下文，其中包含 `msg_id`、`event_id` 和 `plugin_id`。
+`NewBeeAPI(robotJSON)` 会保存易语言所称「机器人」的整段回调文本，同时解析 `msg_id`、`event_id` 和 `plugin_id`。`IsQuotedMessage()`、`QuotedMessageContent()` 和 `GetGroupMessageSenderIdentity()` 自动使用回调原文。易语言所称「机器人ID」对应机器人的标识。
+
+回调缺少 `plugin_id` 时，SDK 使用 Bee 初始化时收到的插件 ID。C 壳会将初始化信息传给每个新启动的 Worker。
 
 - 回复、引用、撤回和按钮响应等操作依赖当前上下文，必须使用本次回调创建的 `BeeAPI`。
 - 输出日志、取框架信息等框架级操作不依赖消息上下文，可以复用仍然有效的 API 对象。

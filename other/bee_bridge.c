@@ -25,6 +25,8 @@ static HANDLE g_stdin_write;
 static HANDLE g_stdout_read;
 static DWORD g_request_id;
 static WCHAR g_worker_path[MAX_PATH * 4];
+static char *g_initial_robot_b64;
+static BOOL g_worker_needs_initial_robot;
 
 static BOOL write_all(HANDLE handle, const void *data, DWORD size) {
     const BYTE *cursor = (const BYTE *)data;
@@ -160,6 +162,7 @@ static BOOL start_worker(void) {
     if (!CreateProcessW(g_worker_path, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) goto fail;
     close_handle(&child_stdin_read); close_handle(&child_stdout_write); close_handle(&pi.hThread);
     g_process = pi.hProcess;
+    g_worker_needs_initial_robot = TRUE;
     return TRUE;
 fail:
     close_handle(&child_stdin_read); close_handle(&child_stdout_write);
@@ -350,13 +353,21 @@ static int parse_result(const char *line) {
 }
 
 static int send_event(const char *event, int argc, const char **argv) {
-    char header[256], tail[] = "]}\n";
+    char header[256];
     DWORD id;
     int i, result = 0;
     char *line = NULL;
     const char *robot_json = argc > 0 ? argv[0] : NULL;
     if (!g_lock_ready) return 0;
     EnterCriticalSection(&g_lock);
+    if (strcmp(event, "initialize") == 0 && robot_json && *robot_json) {
+        char *encoded = base64_encode((const unsigned char *)robot_json, strlen(robot_json));
+        if (encoded) {
+            if (g_initial_robot_b64) HeapFree(GetProcessHeap(), 0, g_initial_robot_b64);
+            g_initial_robot_b64 = encoded;
+            g_worker_needs_initial_robot = TRUE;
+        }
+    }
     if (!start_worker()) goto done;
     id = ++g_request_id;
     sprintf(header, "{\"type\":\"event\",\"id\":\"%lu\",\"event\":\"%s\",\"args_b64\":[", id, event);
@@ -371,7 +382,16 @@ static int send_event(const char *event, int argc, const char **argv) {
         }
         HeapFree(GetProcessHeap(), 0, encoded);
     }
-    if (!write_all(g_stdin_write, tail, (DWORD)strlen(tail))) goto done;
+    if (!write_all(g_stdin_write, "]", 1)) goto done;
+    /* Bee stops the Worker after initialization. Give each new Worker the original metadata context. */
+    if (g_worker_needs_initial_robot && g_initial_robot_b64) {
+        static const char field[] = ",\"initial_robot_b64\":\"";
+        if (!write_all(g_stdin_write, field, sizeof(field) - 1) ||
+            !write_all(g_stdin_write, g_initial_robot_b64, (DWORD)strlen(g_initial_robot_b64)) ||
+            !write_all(g_stdin_write, "\"", 1)) goto done;
+    }
+    if (!write_all(g_stdin_write, "}\n", 2)) goto done;
+    g_worker_needs_initial_robot = FALSE;
     for (;;) {
         if (!read_line(&line)) goto done;
         if (strstr(line, "\"type\":\"api_call\"")) {
@@ -428,6 +448,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
         close_handle(&g_stdin_write);
         close_handle(&g_stdout_read);
         close_handle(&g_process);
+        if (g_initial_robot_b64) HeapFree(GetProcessHeap(), 0, g_initial_robot_b64);
         DeleteCriticalSection(&g_lock);
         g_lock_ready = FALSE;
     }

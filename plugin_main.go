@@ -285,6 +285,16 @@ func onGroupMessage(
 	// 发送者与机器人为好友时，可用本次群消息的上下文被动私聊回复。
 	// _, _ = bee.Friend(userID).SendText("收到")
 	//
+	// 查询本次群消息的发送人身份，SDK 会自动使用回调原文。
+	// identity, err := bee.GetGroupMessageSenderIdentity()
+	// if err != nil {
+	//     _ = bee.Log(err.Error())
+	//     return MessageContinue
+	// }
+	// if identity == 1 || identity == 2 {
+	//     _ = bee.Log("收到群管理员或群主消息")
+	// }
+	//
 	// 这些具名参数可直接用于业务判断、回复、引用或撤回操作。
 	_, _, _, _ = groupID, userID, message, messageID
 

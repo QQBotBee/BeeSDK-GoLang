@@ -47,12 +47,29 @@ func decodedArgs(msg IPCMessage) ([][]byte, error) {
 	return args, nil
 }
 
+func restoreBeeInitialization(encoded string) error {
+	raw, err := decodeArgBytes(encoded)
+	if err != nil {
+		return err
+	}
+	text, err := decodeBeeBytes(raw)
+	if err != nil {
+		return err
+	}
+	return rememberBeePluginInitialization(text)
+}
+
 // dispatchEvent 根据事件名称调用对应的插件回调，并返回处理结果及是否退出工作进程。
 func dispatchEvent(msg IPCMessage) (shutdown bool, result IPCMessage) {
 	result = IPCMessage{Type: "event_result", ID: msg.ID, Result: MessageContinue}
 	if msg.Event == "stop" {
 		closeSettingsWindow()
 		return true, result
+	}
+	if msg.InitialRobotB64 != "" {
+		if err := restoreBeeInitialization(msg.InitialRobotB64); err != nil {
+			result.Error = fmt.Sprintf("恢复 Bee 初始化上下文: %v", err)
+		}
 	}
 	args, err := decodedArgs(msg)
 	if err != nil {

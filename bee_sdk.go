@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -249,15 +250,22 @@ func (v *GuildMemberInfo) UnmarshalJSON(data []byte) error {
 			Name   string `json:"name"`
 			Avatar string `json:"avatar"`
 		} `json:"user"`
-		Nick     string   `json:"nick"`
-		JoinedAt string   `json:"joined_at"`
-		Roles    []string `json:"roles"`
+		Nick     string        `json:"nick"`
+		JoinedAt string        `json:"joined_at"`
+		Roles    []beeJSONText `json:"roles"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	v.UserName, v.NickName, v.AvatarURL = raw.User.Name, raw.Nick, raw.User.Avatar
-	v.JoinedAt, v.Roles = raw.JoinedAt, raw.Roles
+	v.JoinedAt = beeJoinedAt(raw.JoinedAt)
+	v.Roles = nil
+	if raw.Roles != nil {
+		v.Roles = make([]string, len(raw.Roles))
+		for i, role := range raw.Roles {
+			v.Roles[i] = string(role)
+		}
+	}
 	return nil
 }
 
@@ -397,6 +405,59 @@ type ButtonModal struct {
 }
 
 // ==================== api.go ====================
+// beeJSONText accepts the numeric values that the Easy Language SDK reads as text.
+type beeJSONText string
+
+func (value *beeJSONText) UnmarshalJSON(data []byte) error {
+	text, err := jsonRawScalarText(data)
+	if err == nil {
+		*value = beeJSONText(text)
+	}
+	return err
+}
+
+type beeJSONInt int
+
+func (value *beeJSONInt) UnmarshalJSON(data []byte) error {
+	text, err := jsonRawScalarText(data)
+	if err != nil {
+		return err
+	}
+	if text == "" {
+		*value = 0
+		return nil
+	}
+	number, err := strconv.Atoi(text)
+	if err == nil {
+		*value = beeJSONInt(number)
+	}
+	return err
+}
+
+// beeJSONArrayText accepts both the array in the framework response and existing JSON text.
+type beeJSONArrayText string
+
+func (value *beeJSONArrayText) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '[' {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return err
+		}
+		*value = beeJSONArrayText(compact.String())
+		return nil
+	}
+	return json.Unmarshal(data, (*string)(value))
+}
+
+func beeJoinedAt(value string) string {
+	date, clock, hasDate := strings.Cut(value, "T")
+	clock, _, hasOffset := strings.Cut(clock, "+")
+	if hasDate && hasOffset {
+		return date + " " + clock
+	}
+	return value
+}
+
 func decodeCall[T any](ctx *RobotContext, op int, args ...string) (T, error) {
 	var result T
 	out, err := ctx.Call(op, args...)
@@ -415,12 +476,21 @@ func decodeCall[T any](ctx *RobotContext, op int, args ...string) (T, error) {
 // Log 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
 func (ctx *RobotContext) Log(content string) error { _, err := ctx.Call(OpLog, content); return err }
 
-// ListGuilds 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
+// ListGuilds 返回框架的频道列表文本。
 func (ctx *RobotContext) ListGuilds() (string, error) { return ctx.Call(OpListGuilds) }
 
 // GetGuild 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
 func (ctx *RobotContext) GetGuild(id string) (GuildInfo, error) {
-	return decodeCall[GuildInfo](ctx, OpGetGuild, id)
+	type response struct {
+		GuildInfo
+		MemberCount beeJSONInt `json:"member_count"`
+		MaxMembers  beeJSONInt `json:"max_members"`
+	}
+	out, err := decodeCall[response](ctx, OpGetGuild, id)
+	out.GuildInfo.MemberCount = int(out.MemberCount)
+	out.GuildInfo.MaxMembers = int(out.MaxMembers)
+	out.GuildInfo.JoinedAt = beeJoinedAt(out.GuildInfo.JoinedAt)
+	return out.GuildInfo, err
 }
 
 // ListChannels 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
@@ -430,7 +500,21 @@ func (ctx *RobotContext) ListChannels(guildID string) (string, error) {
 
 // GetChannel 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
 func (ctx *RobotContext) GetChannel(id string) (ChannelInfo, error) {
-	return decodeCall[ChannelInfo](ctx, OpGetChannel, id)
+	type response struct {
+		ChannelInfo
+		Type            beeJSONInt `json:"type"`
+		SubType         beeJSONInt `json:"sub_type"`
+		PrivateType     beeJSONInt `json:"private_type"`
+		SpeakPermission beeJSONInt `json:"speak_permission"`
+		ApplicationID   beeJSONInt `json:"application_id"`
+	}
+	out, err := decodeCall[response](ctx, OpGetChannel, id)
+	out.ChannelInfo.Type = int(out.Type)
+	out.ChannelInfo.SubType = int(out.SubType)
+	out.ChannelInfo.PrivateType = int(out.PrivateType)
+	out.ChannelInfo.SpeakPermission = int(out.SpeakPermission)
+	out.ChannelInfo.ApplicationID = int(out.ApplicationID)
+	return out.ChannelInfo, err
 }
 
 // CreateChannel 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
@@ -460,7 +544,6 @@ func (ctx *RobotContext) DeleteChannel(id string) (bool, error) {
 
 // DeleteGuildMember 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
 func (ctx *RobotContext) DeleteGuildMember(guildID, userID string, recallDays int, blacklist bool) (bool, error) {
-	// 修复原 SDK：显式传 false 不应被改成 true。
 	return ctx.CallBool(OpDeleteGuildMember, guildID, userID, intText(recallDays), boolText(blacklist))
 }
 
@@ -476,7 +559,6 @@ func (ctx *RobotContext) CreateGuildRole(guildID, name string, color int, hoist 
 
 // UpdateGuildRole 修改频道身份组。name 为空、color 为 -1 时表示对应项不修改；hoist 为 nil 时不修改展示状态。
 func (ctx *RobotContext) UpdateGuildRole(guildID, roleID, name string, color int, hoist *bool) error {
-	// 修复原 SDK：名称、颜色、展示状态必须属于同一个协议字符串。
 	hoistText := ""
 	if hoist != nil {
 		hoistText = boolText(*hoist)
@@ -551,7 +633,19 @@ func (ctx *RobotContext) GetRobotInfo() (RobotInfo, error) {
 
 // GetFrameworkInfo 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
 func (ctx *RobotContext) GetFrameworkInfo() (FrameworkInfo, error) {
-	return decodeCall[FrameworkInfo](ctx, OpGetFrameworkInfo)
+	type response struct {
+		FrameworkInfo
+		Sent        beeJSONText `json:"send"`
+		Received    beeJSONText `json:"receive"`
+		AccountType beeJSONText `json:"type"`
+		Uptime      beeJSONText `json:"time"`
+	}
+	out, err := decodeCall[response](ctx, OpGetFrameworkInfo)
+	out.FrameworkInfo.Sent = string(out.Sent)
+	out.FrameworkInfo.Received = string(out.Received)
+	out.FrameworkInfo.AccountType = string(out.AccountType)
+	out.FrameworkInfo.Uptime = string(out.Uptime)
+	return out.FrameworkInfo, err
 }
 
 // GetQQNickname 获取 QQ 或用户 ID 对应的昵称，失败时框架返回空字符串。
@@ -566,7 +660,7 @@ func (ctx *RobotContext) GetUserNickname(userIDOrQQ string) (string, error) {
 
 // GetUserBasicInfo 获取指定好友的昵称、头像、主动推送状态和 UnionOpenID。
 func (ctx *RobotContext) GetUserBasicInfo(userID string) (UserBasicInfo, error) {
-	out, err := ctx.Call(OpGetUserBasicInfo, userID, "")
+	out, err := ctx.Call(OpGetUserBasicInfo, userID)
 	if err != nil {
 		return UserBasicInfo{}, err
 	}
@@ -577,7 +671,7 @@ func (ctx *RobotContext) GetUserBasicInfo(userID string) (UserBasicInfo, error) 
 	return UserBasicInfo{
 		Nickname:    fields[0],
 		AvatarURL:   fields[1],
-		ReceivePush: fields[2] == "1" || fields[2] == "真",
+		ReceivePush: beeLogicalReply(fields[2]),
 		UnionOpenID: fields[3],
 	}, nil
 }
@@ -606,38 +700,42 @@ func (ctx *RobotContext) GetQQAvatar(qq string, size int) (string, error) {
 	return ctx.Call(OpGetQQAvatar, qq, intText(size))
 }
 
-// RecallGroupMessage 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
-func (ctx *RobotContext) RecallGroupMessage(groupID, messageID string) (string, error) {
-	return ctx.Call(OpRecallGroupMessage, groupID, messageID)
+// RecallGroupMessage 撤回群消息。error 表示 IPC 调用失败。
+func (ctx *RobotContext) RecallGroupMessage(groupID, messageID string) error {
+	_, err := ctx.Call(OpRecallGroupMessage, groupID, messageID)
+	return err
 }
 
-// RecallFriendMessage 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
-func (ctx *RobotContext) RecallFriendMessage(friendID, messageID string) (string, error) {
-	return ctx.Call(OpRecallFriendMessage, friendID, messageID)
+// RecallFriendMessage 撤回机器人发送的好友消息。error 表示 IPC 调用失败。
+func (ctx *RobotContext) RecallFriendMessage(friendID, messageID string) error {
+	_, err := ctx.Call(OpRecallFriendMessage, friendID, messageID)
+	return err
 }
 
-// AddChannelReaction 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
-func (ctx *RobotContext) AddChannelReaction(channelID, messageID string, reactionType, reactionID int) (string, error) {
-	return ctx.Call(OpAddChannelReaction, channelID, messageID, intText(reactionType), intText(reactionID))
+// AddChannelReaction 按表情类型和表情 ID 的原始文本发表表情表态。
+func (ctx *RobotContext) AddChannelReaction(channelID, messageID, reactionType, reactionID string) error {
+	_, err := ctx.Call(OpAddChannelReaction, channelID, messageID, reactionType, reactionID)
+	return err
 }
 
-// DeleteChannelReaction 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
-func (ctx *RobotContext) DeleteChannelReaction(channelID, messageID string, reactionType, reactionID int) (string, error) {
-	return ctx.Call(OpDeleteChannelReaction, channelID, messageID, intText(reactionType), intText(reactionID))
+// DeleteChannelReaction 按表情类型和表情 ID 的原始文本删除表情表态。
+func (ctx *RobotContext) DeleteChannelReaction(channelID, messageID, reactionType, reactionID string) error {
+	_, err := ctx.Call(OpDeleteChannelReaction, channelID, messageID, reactionType, reactionID)
+	return err
 }
 
-// ListChannelReactionUsers 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
-func (ctx *RobotContext) ListChannelReactionUsers(channelID, messageID string, reactionType, reactionID int) (string, error) {
-	return ctx.Call(OpListChannelReactionUsers, channelID, messageID, intText(reactionType), intText(reactionID))
+// ListChannelReactionUsers 按表情类型和表情 ID 的原始文本查询表态用户，返回框架 JSON。
+func (ctx *RobotContext) ListChannelReactionUsers(channelID, messageID, reactionType, reactionID string) (string, error) {
+	return ctx.Call(OpListChannelReactionUsers, channelID, messageID, reactionType, reactionID)
 }
 
-// GetRobotStats 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
+// GetRobotStats 查询机器人统计信息。limit 为 nil 或指向 0 时查询全部。
 func (ctx *RobotContext) GetRobotStats(limit *int) (string, error) {
-	value := ""
+	count := 0
 	if limit != nil {
-		value = strconv.Itoa(*limit)
+		count = *limit
 	}
-	return ctx.Call(OpGetRobotStats, value)
+	return ctx.Call(OpGetRobotStats, intText(count))
 }
 
 // GetRobotToken 封装对应的 Bee 框架 API；参数和返回值与方法签名一致。
@@ -653,7 +751,13 @@ func (ctx *RobotContext) GetRobotShareLink() (string, error) {
 
 // GetGroupBasicInfo 返回群聊基本信息。
 func (ctx *RobotContext) GetGroupBasicInfo(groupID string) (GroupBasicInfo, error) {
-	return decodeCall[GroupBasicInfo](ctx, OpGetGroupBasicInfo, groupID)
+	type response struct {
+		GroupBasicInfo
+		Tags beeJSONArrayText `json:"tag"`
+	}
+	out, err := decodeCall[response](ctx, OpGetGroupBasicInfo, groupID)
+	out.GroupBasicInfo.Tags = string(out.Tags)
+	return out.GroupBasicInfo, err
 }
 
 // GetRobotGroupStatus 返回机器人在指定群内的状态。
@@ -668,13 +772,19 @@ func (ctx *RobotContext) ListGroupJoinRequests(groupID string) ([]GroupJoinReque
 
 // HandleGroupJoinRequest 处理入群请求；action 为 0 表示同意，1 表示拒绝。
 func (ctx *RobotContext) HandleGroupJoinRequest(groupID, userID, requestID string, action int, rejectReason string, blockUser bool) error {
-	_, err := ctx.Call(OpHandleGroupJoinRequest, groupID, userID, requestID, intText(action), rejectReason, boolText(blockUser))
+	_, err := ctx.Call(OpHandleGroupJoinRequest, groupID, userID, requestID, intText(action), rejectReason, easyLanguageBoolText(blockUser))
 	return err
 }
 
 // GetGroupMuteInfo 返回指定群的禁言状态；需管理员身份调用。
 func (ctx *RobotContext) GetGroupMuteInfo(groupID string) (GroupMuteInfo, error) {
-	return decodeCall[GroupMuteInfo](ctx, OpGetGroupMuteInfo, groupID)
+	type response struct {
+		GroupMuteInfo
+		MutedMembers beeJSONArrayText `json:"list"`
+	}
+	out, err := decodeCall[response](ctx, OpGetGroupMuteInfo, groupID)
+	out.GroupMuteInfo.MutedMembers = string(out.MutedMembers)
+	return out.GroupMuteInfo, err
 }
 
 // GetGroupMuteInfoEx 返回指定群内被禁言成员的详细列表；需管理员身份调用。
@@ -708,7 +818,7 @@ func (ctx *RobotContext) MuteGroupMembers(groupID, userIDs string, seconds int) 
 // KickGroupMembers 将成员移出群聊；userIDs 用 # 分隔，单次最多 20 个。
 // blockUser 为 true 时不再接收这些成员的加群申请，通常传 false；成功返回空文本。
 func (ctx *RobotContext) KickGroupMembers(groupID, userIDs string, blockUser bool) (string, error) {
-	return ctx.Call(OpKickGroupMembers, groupID, userIDs, boolText(blockUser), "")
+	return ctx.Call(OpKickGroupMembers, groupID, userIDs, easyLanguageBoolText(blockUser))
 }
 
 // IsGroupManagement 查询机器人是否为指定群的管理员或群主。
@@ -723,12 +833,12 @@ func (ctx *RobotContext) ListGroupAutoApprovalStrategies() ([]GroupAutoApprovalS
 
 // CreateGroupAutoApprovalStrategy 创建入群自动审批策略，成功返回策略 ID。
 func (ctx *RobotContext) CreateGroupAutoApprovalStrategy(groupOpenIDs, groupIDs string, enabled bool, expireAt, remark string) (string, error) {
-	return ctx.Call(OpCreateGroupAutoApprovalStrategy, groupOpenIDs, groupIDs, boolText(enabled), expireAt, remark)
+	return ctx.Call(OpCreateGroupAutoApprovalStrategy, groupOpenIDs, groupIDs, easyLanguageBoolText(enabled), expireAt, remark)
 }
 
 // UpdateGroupAutoApprovalStrategy 修改入群自动审批策略，成功返回过期时间。
 func (ctx *RobotContext) UpdateGroupAutoApprovalStrategy(strategyID string, editType int, groupOpenIDs, groupIDs string, enabled bool, expireAt, remark string) (string, error) {
-	return ctx.Call(OpUpdateGroupAutoApprovalStrategy, strategyID, intText(editType), groupOpenIDs, groupIDs, boolText(enabled), expireAt, remark)
+	return ctx.Call(OpUpdateGroupAutoApprovalStrategy, strategyID, intText(editType), groupOpenIDs, groupIDs, easyLanguageBoolText(enabled), expireAt, remark)
 }
 
 // DeleteGroupAutoApprovalStrategy 删除入群自动审批策略。
@@ -816,14 +926,15 @@ func (ctx *RobotContext) MentionedUserID(content string) (string, error) {
 	return ctx.Call(OpMentionedUserID, content)
 }
 
-// IsQuotedMessage 判断指定机器人当前消息是否为引用回复。
-func (ctx *RobotContext) IsQuotedMessage(robotID string) (bool, error) {
-	return ctx.CallBool(OpIsQuotedMessage, robotID)
+// IsQuotedMessage 根据当前回调原文判断消息是否为引用回复。
+func (ctx *RobotContext) IsQuotedMessage() (bool, error) {
+	out, err := ctx.callWithRobotJSON(OpIsQuotedMessage)
+	return beeLogicalReply(out), err
 }
 
-// QuotedMessageContent 获取指定机器人当前消息被引用消息的原内容。
-func (ctx *RobotContext) QuotedMessageContent(robotID string) (string, error) {
-	return ctx.Call(OpQuotedMessageContent, robotID)
+// QuotedMessageContent 根据当前回调原文获取被引用消息的原内容。
+func (ctx *RobotContext) QuotedMessageContent() (string, error) {
+	return ctx.callWithRobotJSON(OpQuotedMessageContent)
 }
 
 // TextImage 生成可用于消息内容的图片文本代码。
@@ -831,15 +942,16 @@ func (ctx *RobotContext) TextImage(pathOrURL string) (string, error) {
 	return ctx.Call(OpTextImage, pathOrURL)
 }
 
-// GetGroupMessageSenderIdentity 返回群消息发送人身份：0 群成员，1 管理员，2 群主。
-func (ctx *RobotContext) GetGroupMessageSenderIdentity(robotID string) (int, error) {
-	out, err := ctx.Call(OpGetGroupMessageSenderIdentity, robotID)
+// GetGroupMessageSenderIdentity 根据当前群消息回调原文返回发送人身份：0 群成员，1 管理员，2 群主。
+// 调用或解析失败时返回 -1 和错误。
+func (ctx *RobotContext) GetGroupMessageSenderIdentity() (int, error) {
+	out, err := ctx.callWithRobotJSON(OpGetGroupMessageSenderIdentity)
 	if err != nil {
-		return 0, err
+		return -1, err
 	}
 	identity, err := strconv.Atoi(out)
 	if err != nil {
-		return 0, fmt.Errorf("解析群消息发送人身份: %w", err)
+		return -1, fmt.Errorf("解析群消息发送人身份，框架原始返回值 [%s]: %w", out, err)
 	}
 	return identity, nil
 }
@@ -903,7 +1015,8 @@ func markdownArgs(ctx *RobotContext, target string, message MarkdownMessage, act
 	return args
 }
 
-// SendChannelMessage 发送对应类型的 Bee 消息；active 为 true 时使用主动消息模式。
+// SendChannelMessage 向子频道发送消息，返回框架给出的消息 ID 或失败原因文本。
+// active 为 true 时使用主动消息模式。
 func (ctx *RobotContext) SendChannelMessage(channelID, content, image string, deleteImage, active bool) (string, error) {
 	return sendMessage(ctx, OpSendChannelMessage, channelID, content, image, deleteImage, active, nil)
 }
@@ -1029,9 +1142,9 @@ func (ctx *RobotContext) SendGroupThumbnailCard(groupID, title, subtitle, previe
 	return sendCard(ctx, OpSendGroupThumbnailCard, groupID, []string{title, subtitle, preview, imageURL, jumpURL}, active, nil)
 }
 
-// SendChannelThumbnailCard 发送对应类型的 Bee 消息；active 为 true 时使用主动消息模式。
-func (ctx *RobotContext) SendChannelThumbnailCard(channelID, title, subtitle, preview, imageURL, jumpURL string, active bool) (string, error) {
-	return sendCard(ctx, OpSendChannelThumbnailCard, channelID, []string{title, subtitle, preview, imageURL, jumpURL}, active, nil)
+// SendChannelThumbnailCard 向子频道发送缩略图卡片。active 为 true 时使用主动消息模式。
+func (ctx *RobotContext) SendChannelThumbnailCard(subChannelID, title, subtitle, preview, imageURL, jumpURL string, active bool) (string, error) {
+	return sendCard(ctx, OpSendChannelThumbnailCard, subChannelID, []string{title, subtitle, preview, imageURL, jumpURL}, active, nil)
 }
 
 // SendFriendThumbnailCard 发送对应类型的 Bee 消息；active 为 true 时使用主动消息模式。
@@ -1064,12 +1177,7 @@ func (ctx *RobotContext) SendFriendMarkdown(friendID string, message MarkdownMes
 // 框架返回消息 ID 或失败原因，Go 的 error 表示调用失败。
 func (ctx *RobotContext) SendFriendMarkdownEx(friendID, content, keyboardJSON string, active, recallInteraction bool) (string, error) {
 	messageID, eventID := activeIDs(ctx, active)
-	// 109 使用易语言到文本转换后的逻辑值。
-	recallText := "假"
-	if recallInteraction {
-		recallText = "真"
-	}
-	return ctx.Call(OpSendFriendMarkdownEx, friendID, content, keyboardJSON, messageID, eventID, recallText, "")
+	return ctx.Call(OpSendFriendMarkdownEx, friendID, content, keyboardJSON, messageID, eventID, easyLanguageBoolText(recallInteraction))
 }
 
 // SendGroupMarkdownEx 向群发送 Markdown 内容。keyboardJSON 可为空。
@@ -1080,7 +1188,7 @@ func (ctx *RobotContext) SendFriendMarkdownEx(friendID, content, keyboardJSON st
 // 消息 ID 可能以 !! 结尾，按原样保留。error 表示 IPC 调用失败。
 func (ctx *RobotContext) SendGroupMarkdownEx(groupID, content, keyboardJSON string, active bool) (string, error) {
 	messageID, eventID := activeIDs(ctx, active)
-	return ctx.Call(OpSendGroupMarkdownEx, groupID, content, keyboardJSON, messageID, eventID, "")
+	return ctx.Call(OpSendGroupMarkdownEx, groupID, content, keyboardJSON, messageID, eventID)
 }
 
 // SendChannelMarkdownEx 向子频道发送 Markdown 内容。keyboardJSON 可为空。
@@ -1089,7 +1197,7 @@ func (ctx *RobotContext) SendGroupMarkdownEx(groupID, content, keyboardJSON stri
 // active 为 true 时使用主动发送。框架返回消息 ID 或失败原因。
 func (ctx *RobotContext) SendChannelMarkdownEx(channelID, content, keyboardJSON string, active bool) (string, error) {
 	messageID, eventID := activeIDs(ctx, active)
-	return ctx.Call(OpSendChannelMarkdownEx, channelID, content, keyboardJSON, messageID, eventID, "")
+	return ctx.Call(OpSendChannelMarkdownEx, channelID, content, keyboardJSON, messageID, eventID)
 }
 
 // SendGroupButton 发送对应类型的 Bee 消息；active 为 true 时使用主动消息模式。
@@ -1135,7 +1243,7 @@ type keyboardButton struct {
 }
 type keyboardRender struct {
 	Label        string `json:"label"`
-	VisitedLabel string `json:"visited_label,omitempty"`
+	VisitedLabel string `json:"visited_label"`
 	Style        int    `json:"style"`
 }
 type keyboardAction struct {
@@ -1143,7 +1251,7 @@ type keyboardAction struct {
 	Permission           keyboardPermission `json:"permission"`
 	Data                 string             `json:"data"`
 	Reply                bool               `json:"reply,omitempty"`
-	Enter                bool               `json:"enter,omitempty"`
+	Enter                bool               `json:"enter"`
 	Anchor               int                `json:"anchor,omitempty"`
 	ClickLimit           int                `json:"click_limit,omitempty"`
 	AtBotShowChannelList bool               `json:"at_bot_show_channel_list,omitempty"`
@@ -1183,6 +1291,10 @@ func BuildKeyboard(botAppID string, rows [][]Button) (string, error) {
 			if label == "" {
 				label = "按钮"
 			}
+			visitedLabel := button.VisitedLabel
+			if visitedLabel == "" {
+				visitedLabel = "按钮"
+			}
 			data := button.Data
 			if data == "" {
 				data = "你好"
@@ -1190,7 +1302,7 @@ func BuildKeyboard(botAppID string, rows [][]Button) (string, error) {
 			outRow.Buttons = append(outRow.Buttons, keyboardButton{
 				ID:         id,
 				GroupID:    button.GroupID,
-				RenderData: keyboardRender{Label: label, VisitedLabel: button.VisitedLabel, Style: button.Style},
+				RenderData: keyboardRender{Label: label, VisitedLabel: visitedLabel, Style: button.Style},
 				Action: keyboardAction{
 					Type:                 button.Type,
 					Permission:           keyboardPermission{Type: button.Permission, SpecifyUserIDs: button.UserIDs, SpecifyRoleIDs: button.RoleIDs},
@@ -1254,6 +1366,25 @@ var beePluginInit struct {
 	info PluginInitialization
 }
 
+func parseBeePluginInitialization(robotJSON string) (PluginInitialization, error) {
+	var ctx RobotContext
+	if err := json.Unmarshal([]byte(robotJSON), &ctx); err != nil {
+		return PluginInitialization{}, fmt.Errorf("解析 Bee 初始化上下文: %w", err)
+	}
+	return PluginInitialization{APIText: ctx.APIText, PluginID: ctx.PluginID}, nil
+}
+
+func rememberBeePluginInitialization(robotJSON string) error {
+	info, err := parseBeePluginInitialization(robotJSON)
+	if err != nil {
+		return err
+	}
+	beePluginInit.Lock()
+	beePluginInit.info = info
+	beePluginInit.Unlock()
+	return nil
+}
+
 // InitializeBeePlugin 按 Bee 初始化协议解析机器人上下文并返回插件信息 JSON。
 // 与易语言 SDK 的“置全局初始化”一致，此函数只在第一次调用时生效；后续调用返回空字符串。
 func InitializeBeePlugin(robotJSON string, info PluginInfo) (string, error) {
@@ -1262,20 +1393,20 @@ func InitializeBeePlugin(robotJSON string, info PluginInfo) (string, error) {
 	if beePluginInit.done {
 		return "", nil
 	}
-	var ctx RobotContext
-	if err := json.Unmarshal([]byte(robotJSON), &ctx); err != nil {
-		return "", fmt.Errorf("解析 Bee 初始化上下文: %w", err)
+	initialization, err := parseBeePluginInitialization(robotJSON)
+	if err != nil {
+		return "", err
 	}
 	out, err := json.Marshal(info)
 	if err != nil {
 		return "", err
 	}
-	beePluginInit.info = PluginInitialization{APIText: ctx.APIText, PluginID: ctx.PluginID}
+	beePluginInit.info = initialization
 	beePluginInit.done = true
 	return string(out), nil
 }
 
-// BeePluginInitialization 返回第一次初始化时解析出的 api 和 plugin_id。
+// BeePluginInitialization 返回从 Bee 初始化上下文保存的 api 和 plugin_id。
 func BeePluginInitialization() PluginInitialization {
 	beePluginInit.Lock()
 	defer beePluginInit.Unlock()
@@ -1292,8 +1423,9 @@ func resetBeePluginInitializationForTest() {
 // RobotContext 保存框架随事件传入的机器人上下文。
 // 发送框架返回的文本时保留其中已有的 \uXXXX。详见 [RobotContext.Call]。
 type RobotContext struct {
-	APIText   string          `json:"api"`
-	transport APITransport    `json:"-"`
+	APIText   string       `json:"api"`
+	transport APITransport `json:"-"`
+	robotJSON string
 	Message   string          `json:"msg"`
 	MessageID string          `json:"msg_id"`
 	ChannelID string          `json:"channel_id"`
@@ -1328,6 +1460,7 @@ func (ctx *RobotContext) UnmarshalJSON(data []byte) error {
 	}
 	*ctx = RobotContext{
 		APIText:   apiText,
+		robotJSON: string(data),
 		Message:   raw.Message,
 		MessageID: raw.MessageID,
 		ChannelID: raw.ChannelID,
@@ -1480,14 +1613,14 @@ func (api *BeeAPI) MentionedUserID(content string) (string, error) {
 	return api.ctx.MentionedUserID(content)
 }
 
-// IsQuotedMessage 判断当前回调消息是否为指定机器人的引用回复。
-func (api *BeeAPI) IsQuotedMessage(robotID string) (bool, error) {
-	return api.ctx.IsQuotedMessage(robotID)
+// IsQuotedMessage 根据创建 BeeAPI 时传入的回调原文判断消息是否为引用回复。
+func (api *BeeAPI) IsQuotedMessage() (bool, error) {
+	return api.ctx.IsQuotedMessage()
 }
 
-// QuotedMessageContent 获取当前回调消息被引用消息的原内容。
-func (api *BeeAPI) QuotedMessageContent(robotID string) (string, error) {
-	return api.ctx.QuotedMessageContent(robotID)
+// QuotedMessageContent 根据创建 BeeAPI 时传入的回调原文获取被引用消息的原内容。
+func (api *BeeAPI) QuotedMessageContent() (string, error) {
+	return api.ctx.QuotedMessageContent()
 }
 
 // TextImage 生成可用于消息内容的图片文本代码。
@@ -1495,9 +1628,10 @@ func (api *BeeAPI) TextImage(pathOrURL string) (string, error) {
 	return api.ctx.TextImage(pathOrURL)
 }
 
-// GetGroupMessageSenderIdentity 返回群消息发送人身份：0 群成员，1 管理员，2 群主。
-func (api *BeeAPI) GetGroupMessageSenderIdentity(robotID string) (int, error) {
-	return api.ctx.GetGroupMessageSenderIdentity(robotID)
+// GetGroupMessageSenderIdentity 返回当前群消息发送人身份：0 群成员，1 管理员，2 群主。
+// 调用或解析失败时返回 -1 和错误。
+func (api *BeeAPI) GetGroupMessageSenderIdentity() (int, error) {
+	return api.ctx.GetGroupMessageSenderIdentity()
 }
 
 // IsGuildOwner 判断指定用户是否为频道主。
@@ -1682,20 +1816,18 @@ func (api *BeeAPI) EditCommandPanelTargets(panelID string, editType int, userIDs
 
 // ParseMention 判断消息是否艾特当前机器人，并返回移除艾特代码后的消息内容。
 func (api *BeeAPI) ParseMention(content string) (bool, string, error) {
-	mentionedUserID, err := api.ctx.MentionedUserID(content)
-	if err != nil {
-		return false, content, err
-	}
 	robotID, err := api.ctx.GetRobotID()
 	if err != nil {
 		return false, content, err
 	}
-	if mentionedUserID != robotID {
+	mention, err := api.ctx.At(robotID)
+	if err != nil {
+		return false, content, err
+	}
+	if mention == "" || !strings.Contains(content, mention) {
 		return false, strings.TrimSpace(content), nil
 	}
-	cleaned := strings.ReplaceAll(content, `<qqbot-at-userid="`+robotID+`"/>`, "")
-	cleaned = strings.ReplaceAll(cleaned, "<@!"+robotID+">", "")
-	return true, strings.TrimSpace(cleaned), nil
+	return true, strings.TrimSpace(strings.ReplaceAll(content, mention, "")), nil
 }
 
 // SendText 发送纯文本消息，默认使用当前消息进行被动回复。
@@ -1786,6 +1918,8 @@ func ParseRobotContextWithTransport(text string, transport APITransport) (*Robot
 	if transport == nil {
 		return nil, errors.New("Bee API IPC transport 未连接")
 	}
+	// encoding/json may omit whitespace around the value passed to UnmarshalJSON.
+	ctx.robotJSON = text
 	ctx.transport = transport
 	return &ctx, nil
 }
@@ -1804,10 +1938,42 @@ func (ctx *RobotContext) command(op int, args ...string) string {
 	fields = append(fields, strconv.Itoa(op))
 	// 操作码 31、45、48 按原 SDK 不带 plugin_id。
 	if op != OpGetRobotID && op != OpUploadImage && op != OpGetRobotAppID {
-		fields = append(fields, ctx.PluginID)
+		pluginID := ctx.PluginID
+		if pluginID == "" {
+			pluginID = BeePluginInitialization().PluginID
+		}
+		fields = append(fields, pluginID)
 	}
 	fields = append(fields, args...)
+	if beeCommandEndsWithSeparator(op) {
+		fields = append(fields, "")
+	}
 	return strings.Join(fields, BeeSeparator)
+}
+
+// beeCommandEndsWithSeparator follows the explicit trailing #分割符 in the Easy Language calls.
+func beeCommandEndsWithSeparator(op int) bool {
+	switch {
+	case op >= 1 && op <= 3,
+		op >= 25 && op <= 28,
+		op >= 33 && op <= 36,
+		op == 38 || op == 39,
+		op >= 41 && op <= 47,
+		op >= 52 && op <= 58,
+		op == 60,
+		op >= 65 && op <= 97,
+		op >= 103 && op <= 111:
+		return true
+	default:
+		return false
+	}
+}
+
+func (ctx *RobotContext) callWithRobotJSON(op int) (string, error) {
+	if ctx == nil || ctx.robotJSON == "" {
+		return "", errors.New("缺少 Bee 回调机器人上下文原文")
+	}
+	return ctx.callCommand(ctx.command(op, ctx.robotJSON))
 }
 
 // encodeFrameworkText 为 GBK 无法表示的字符生成 UTF-16 转义，保留已有的字面 \uXXXX。
@@ -1837,18 +2003,43 @@ func encodeFrameworkText(value string) string {
 // 转发框架返回的混合文本（如 \uD83D\uDE04你好）时，原样传入内容。
 // Bee 会在处理消息时解析已有的 \uXXXX，手动反转义或增加反斜杠可能导致乱码。
 func (ctx *RobotContext) Call(op int, args ...string) (string, error) {
-	if ctx == nil || ctx.transport == nil {
+	if ctx == nil {
 		return "", errors.New("无有效 Bee API IPC transport")
 	}
-	command := encodeFrameworkText(ctx.command(op, args...))
+	return ctx.callCommand(encodeFrameworkText(ctx.command(op, args...)))
+}
+
+func (ctx *RobotContext) callCommand(command string) (string, error) {
+	if ctx.transport == nil {
+		return "", errors.New("无有效 Bee API IPC transport")
+	}
 	result, err := ctx.transport.Call([]byte(command))
 	return string(result), err
 }
 
-// CallBool 调用框架 API，并将返回值“1”或“真”转换为 true。
+// CallBool 调用框架 API，并按该操作码的协议处理逻辑返回值。
 func (ctx *RobotContext) CallBool(op int, args ...string) (bool, error) {
 	out, err := ctx.Call(op, args...)
-	return out == "1" || out == "真", err
+	switch op {
+	case OpCreateChannel, OpUpdateChannel, OpDeleteChannel, OpDeleteGuildMember,
+		OpIsGuildOwner, OpIsGuildAdmin, OpIsChannelAdmin, OpHasGuildRole:
+		return out == "1", err
+	case OpIsGroupMemberMuted, OpIsGroupMuted, OpIsGroupManagement, OpIsQuotedMessage:
+		return beeLogicalReply(out), err
+	default:
+		return out == "1" || out == "真", err
+	}
+}
+
+func beeLogicalReply(value string) bool {
+	return value == "1" || value == "真" || strings.Contains(strings.ToLower(value), "on")
+}
+
+func easyLanguageBoolText(value bool) string {
+	if value {
+		return "真"
+	}
+	return "假"
 }
 
 func boolText(v bool) string {
@@ -1904,14 +2095,15 @@ var OpcodeNames = map[int]string{
 // ==================== IPC transport ====================
 // IPCMessage 定义 Go 工作进程与 Bee C 壳之间传输的 IPC 消息格式。
 type IPCMessage struct {
-	Type       string   `json:"type"`
-	ID         string   `json:"id,omitempty"`
-	Event      string   `json:"event,omitempty"`
-	ArgsB64    []string `json:"args_b64,omitempty"`
-	CommandB64 string   `json:"command_b64,omitempty"`
-	ValueB64   string   `json:"value_b64,omitempty"`
-	Result     int      `json:"result,omitempty"`
-	Error      string   `json:"error,omitempty"`
+	Type            string   `json:"type"`
+	ID              string   `json:"id,omitempty"`
+	Event           string   `json:"event,omitempty"`
+	ArgsB64         []string `json:"args_b64,omitempty"`
+	InitialRobotB64 string   `json:"initial_robot_b64,omitempty"`
+	CommandB64      string   `json:"command_b64,omitempty"`
+	ValueB64        string   `json:"value_b64,omitempty"`
+	Result          int      `json:"result,omitempty"`
+	Error           string   `json:"error,omitempty"`
 }
 
 type APITransport interface {

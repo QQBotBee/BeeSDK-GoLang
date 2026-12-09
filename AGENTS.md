@@ -17,6 +17,13 @@ The build expects Windows CMD, Windows PowerShell, and Zig in `PATH`, and produc
 
 Use standard Go formatting: run `gofmt` on changed `.go` files and keep package-level names clear and idiomatic. Keep business logic in `plugin_main.go` unless it becomes large enough to justify a focused helper file. Use descriptive handler names that match Bee callback concepts, such as `onGroupMessage` or `onSettings`. Preserve Windows/386 assumptions and do not move Go runtime code into the Bee DLL.
 
+## Bee SDK Parameter Conventions
+
+- In the Easy Language SDK, `机器人` means the entire robot context text supplied to the event callback. In Go this is `robotJSON`. Keep the callback text verbatim and let the SDK supply it internally when required, including opcodes 103, 104, and 106. Do not reconstruct it with `json.Marshal`.
+- `机器人ID` means the robot's identifier. Keep passing the ID where the source requires it. Verify the Easy Language parameter and command for each interface before changing any Go argument named `robotID`.
+- If the callback has no `plugin_id`, use the plugin ID received during Bee initialization. The C bridge preserves that initialization context across Worker restarts. Keep the callback's original text unchanged.
+- Omitted optional Easy Language integers default to `0`, and omitted optional logical parameters default to false. Apply any explicit per-interface defaults in the source first.
+
 ## Forwarding Bee Text
 
 Pass text received from Bee directly to the send API. Preserve literal `\uXXXX` sequences in mixed text such as `\uD83D\uDE04你好`. Bee interprets them during message processing. Manually unescaping those sequences or adding backslashes can produce garbled text. Use the normal JSON serializer when building structured payloads. [AI development guide](docs/AI开发指南.md#转发框架文本)

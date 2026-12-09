@@ -16,7 +16,7 @@ _, _ = bee.Channel(channelID).SendImage("图片", imageURL)
 _, _ = bee.ChannelDM(guildID).SendText("频道私信")
 ```
 
-`BeeAPI` 包含当前回调的 `plugin_id`、`msg_id` 和 `event_id`，禁止全局缓存后跨消息使用。
+`BeeAPI` 保存当前回调的原始机器人上下文，并解析其中的 `plugin_id`、`msg_id` 和 `event_id`。易语言参数「机器人」对应整段 `robotJSON`，由 SDK 内部保存和使用。参数「机器人ID」对应机器人的标识。消息级操作使用本次回调创建的 `BeeAPI`。
 
 ## 群消息私聊回复
 
@@ -43,7 +43,7 @@ info := PluginInfo{
 metadataJSON, err := InitializeBeePlugin(robotJSON, info)
 ```
 
-`PluginInfo` 序列化为 Bee 需要的 `name`、`author`、`ver`、`text` JSON 字段。`InitializeBeePlugin` 会解析初始化机器人 JSON 中的 `api` 和 `plugin_id`，并且只在第一次调用时返回元数据 JSON；后续调用返回空字符串。当前模板的 `Bee_初始化` 返回值仍由构建工具根据 `plugin_main.go` 常量生成，普通插件业务通常只需要修改这些常量。
+`PluginInfo` 序列化为 Bee 需要的 `name`、`author`、`ver`、`text` JSON 字段。`InitializeBeePlugin` 会解析初始化机器人 JSON 中的 `api` 和 `plugin_id`。首次调用返回元数据 JSON，后续调用返回空字符串。模板的 `Bee_初始化` 返回值由构建工具根据 `plugin_main.go` 常量生成。C 壳会把初始化上下文传给每个新启动的 Worker，供 SDK 在回调缺少插件 ID 时使用。
 
 ## 插件应用数据目录
 
@@ -69,9 +69,11 @@ Bee框架根目录\plugin_data\插件名称
 ## 协议规则
 
 - 分隔符：`%@#bee#@%`
-- 操作码 31、45、48 不携带 `plugin_id`；其余操作码自动携带。
-- 操作码 108～111 的命令末尾保留协议分隔符。
+- 操作码 31、45、48 不携带 `plugin_id`。其余操作码优先使用当前回调的插件 ID，缺少时使用 Bee 初始化收到的插件 ID。
+- 操作码 1～3、25～28、33～36、38～39、41～47、52～58、60、65～97 和 103～111 的命令带末尾分隔符。使用 `RobotContext.Call` 时只传实际参数，SDK 会自动追加末尾分隔符。之前用于补分隔符的额外空字符串应移除，实际为空的参数仍保留。
 - 机器人 JSON 中的 `api` 字段兼容字符串和数字两种形态。
+- 103、104、106 的第三个字段是当前回调的原始 `robotJSON`。对应的 Go 方法无需参数，并保留原文的字段、空白和转义。
+- 77、84、85、107 和 109 的逻辑参数在线上格式中使用 `真` 或 `假`。8、11～13、17～20 只将 `1` 判为真。79、80、82、103 和 108 的逻辑返回值还接受 `真` 和包含 `on` 的文本（忽略大小写）。
 - 主动消息清空 `msg_id` 和 `event_id`。
 - 参数中不能包含协议分隔符。
 - C 壳在 Bee 进程内调用 `robot.api`；Go worker 不直接使用函数地址。
@@ -88,10 +90,9 @@ input, _ := bee.InlineCommandInputText("帮助", "/help")
 send, _ := bee.InlineCommand("发送", "/send")
 mentionedID, _ := bee.MentionedUserID(message)
 imageCode, _ := bee.TextImage("https://example.test/a.png")
-identity, _ := bee.GetGroupMessageSenderIdentity(robotID)
 ```
 
-`BeeAPI` 和 `RobotContext` 的同名方法分别调用 98～106 号 Bee API。`InlineCommandInputText` 仅用于 Markdown 中嵌入聊天框输入指令，用户点击后会把指令填入输入框但不会自动发送；`InlineCommand` 会在点击后直接发送文字。`MentionedUserID` 通过 102 号 API 从消息中获取被艾特人 ID；`TextImage` 通过 105 号 API 生成图片文本代码；`GetGroupMessageSenderIdentity` 通过 106 号 API 返回群消息发送人身份。
+`InlineCommandInputText` 在用户点击后把指令填入聊天框。`InlineCommand` 在点击后直接发送文字。`MentionedUserID` 调用 102 获取被艾特人 ID。`ParseMention` 用 31 取得机器人 ID、用 98 生成机器人的艾特码，再在收到的消息中查找并移除该艾特码。`TextImage` 调用 105 生成图片文本代码。
 
 ## 踢出群成员
 
@@ -141,7 +142,7 @@ channelResult, err := bee.SendChannelMarkdownEx(channelID, content, "", true)
 
 ## Markdown 按钮 JSON
 
-`BuildKeyboard(botAppID, rows)` 接收 `[][]Button`，将按钮放在 `content.rows[].buttons[]`。机器人 AppID 可选。传 `""` 时省略 `content.bot_appid`，传入非空 AppID 时输出该字段。生成的 JSON 可传给 `Send*MarkdownEx` 的 `keyboardJSON`，也可填入 `MarkdownMessage.KeyboardJSON`。
+`BuildKeyboard(botAppID, rows)` 接收 `[][]Button`，将按钮放在 `content.rows[].buttons[]`。机器人 AppID 可选。传 `""` 时省略 `content.bot_appid`，传入非空 AppID 时输出 JSON 字符串。框架也接受该字段为 JSON 数字。生成的 JSON 可传给 `Send*MarkdownEx` 的 `keyboardJSON`，也可填入 `MarkdownMessage.KeyboardJSON`。
 
 ```go
 keyboardJSON, err := BuildKeyboard("", [][]Button{{
@@ -168,7 +169,7 @@ keyboardJSON, err := BuildKeyboard("", [][]Button{{
 }})
 ```
 
-`ID` 留空时，`BuildKeyboard` 按从 0 开始的行号和列号生成按钮 ID，例如 `0_0`。同一键盘内出现重复按钮 ID 时返回错误。`Label` 和 `Data` 留空时分别使用 `按钮` 和 `你好`。`VisitedLabel` 留空时省略 `visited_label`。
+`ID` 留空时，`BuildKeyboard` 按从 0 开始的行号和列号生成按钮 ID，例如 `0_0`。同一键盘内出现重复按钮 ID 时返回错误。`Label` 和 `VisitedLabel` 留空时都使用 `按钮`，`Data` 留空时使用 `你好`。`Enter` 默认写入 `false`。
 
 下面的字段均可省略。回调和指令按钮需要提供 `action.data`。 [QQ 机器人键盘字段定义](https://bot.q.qq.com/wiki/develop/api-v2/autogen/api/v2_groups_group_openid_messages.post.html#schema-button)
 
@@ -315,9 +316,9 @@ func sendNextButtonCard(bee *BeeAPI, groupID, eventID, content, keyboardJSON str
 | 操作码 | Go 常量 | 功能 |
 |---:|---|---|
 | 1 | `OpLog` | 输出日志 |
-| 2 | `OpSendChannelMessage` | 发送频道消息 |
+| 2 | `OpSendChannelMessage` | 发送子频道消息，成功返回消息 ID 文本 |
 | 3 | `OpSendChannelDM` | 发送频道私信 |
-| 4 | `OpListGuilds` | 取频道列表 |
+| 4 | `OpListGuilds` | 返回框架的频道列表文本 |
 | 5 | `OpGetGuild` | 取频道详细信息 |
 | 6 | `OpListChannels` | 取子频道列表 |
 | 7 | `OpGetChannel` | 取子频道详细信息 |
@@ -357,7 +358,7 @@ func sendNextButtonCard(bee *BeeAPI, groupID, eventID, content, keyboardJSON str
 | 41 | `OpSendGroupLargeCard` | 发送群大图卡片 |
 | 42 | `OpSendAdaptiveLargeCard` | 发送自适应大图卡片 |
 | 43 | `OpSendGroupThumbnailCard` | 发送群缩略图卡片 |
-| 44 | `OpSendChannelThumbnailCard` | 发送频道缩略图卡片 |
+| 44 | `OpSendChannelThumbnailCard` | 向指定子频道 ID 发送缩略图卡片 |
 | 45 | `OpUploadImage` | 上传图片到图床 |
 | 46 | `OpRespondButton` | 响应按钮事件 |
 | 47 | `OpSendChannelMarkdown` | 发送频道 Markdown |
@@ -377,7 +378,7 @@ func sendNextButtonCard(bee *BeeAPI, groupID, eventID, content, keyboardJSON str
 | 61 | `OpAddChannelReaction` | 添加频道表情表态 |
 | 62 | `OpDeleteChannelReaction` | 删除频道表情表态 |
 | 63 | `OpListChannelReactionUsers` | 取表情表态用户列表 |
-| 64 | `OpGetRobotStats` | 取机器人统计信息 |
+| 64 | `OpGetRobotStats` | 取机器人统计信息，省略数量时传 `0` 查询全部 |
 | 65 | `OpSendGroupButton` | 发送群按钮消息 |
 | 66 | `OpSendFriendButton` | 发送好友按钮消息 |
 | 67 | `OpGetRobotToken` | 取机器人 Token |
@@ -432,22 +433,48 @@ func sendNextButtonCard(bee *BeeAPI, groupID, eventID, content, keyboardJSON str
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `TextImage(pathOrURL string)` | `string` | 将本地图片路径或网络图片链接转换为可嵌入消息内容的图片文本代码 |
-| `GetGroupMessageSenderIdentity(robotID string)` | `int` | 返回 `0` 群成员、`1` 管理员、`2` 群主；框架返回非整数文本时返回错误 |
+| `TextImage(pathOrURL string)` | `(string, error)` | 将本地图片路径或网络图片链接转换为可嵌入消息内容的图片文本代码 |
+| `GetGroupMessageSenderIdentity()` | `(int, error)` | `0` 群成员、`1` 管理员、`2` 群主。失败时返回 `-1` 和错误，解析错误含框架原始文本 |
+
+```go
+identity, err := bee.GetGroupMessageSenderIdentity()
+if err != nil {
+    _ = bee.Log(err.Error())
+    return MessageContinue
+}
+if identity == 1 || identity == 2 {
+    _ = bee.Log("收到群管理员或群主消息")
+}
+```
 
 ## 引用消息 API
 
 引用消息接口需要使用当前回调的上下文：
 
 ```go
-isQuoted, _ := bee.IsQuotedMessage(robotID)
+isQuoted, err := bee.IsQuotedMessage()
+if err != nil {
+    _ = bee.Log(err.Error())
+    return MessageContinue
+}
 if isQuoted {
-    original, _ := bee.QuotedMessageContent(robotID)
+    original, err := bee.QuotedMessageContent()
+    if err != nil {
+        _ = bee.Log(err.Error())
+        return MessageContinue
+    }
     _ = original
 }
 ```
 
-`robotID` 是机器人 ID。非引用消息调用 `QuotedMessageContent` 时，框架返回空字符串。
+两个方法均转发本次回调原文。非引用消息调用 `QuotedMessageContent()` 时，框架返回空字符串。
+
+## 撤回、表态与查询结果
+
+- `RecallGroupMessage`、`RecallFriendMessage`、`AddChannelReaction` 和 `DeleteChannelReaction` 返回 `error`，用于报告 IPC 调用失败。
+- `AddChannelReaction`、`DeleteChannelReaction` 和 `ListChannelReactionUsers` 的 `reactionType` 和 `reactionID` 使用字符串。SDK 原样发送，包括值中的前导零。查询方法返回框架的 JSON 文本。
+- `GetGuild` 和 `GetChannel` 的数值字段接受 JSON 数字和数字字符串。`GetGuild` 和 `GetGuildMember` 将带正时区偏移的 `joined_at` 处理为 `日期 时间`。`GetGuildMember` 的身份组 ID 以字符串切片返回。
+- `GetFrameworkInfo` 将计数等字段读为文本。`GetGroupBasicInfo` 的 `Tags` 和 `GetGroupMuteInfo` 的 `MutedMembers` 以字符串返回，接受响应中的 JSON 数组或已有的 JSON 文本。
 
 ## 新增群管理 API
 
@@ -461,7 +488,7 @@ if isQuoted {
 | `ListGroupJoinRequests(groupID string)` | `[]GroupJoinRequest` | 返回入群申请列表，需管理员身份调用 |
 | `HandleGroupJoinRequest(groupID, userID, requestID string, action int, rejectReason string, blockUser bool)` | `error` | 处理入群请求，`action` 为 0 同意、1 拒绝 |
 | `GetGroupMuteInfo(groupID string)` | `GroupMuteInfo` | 返回全员禁言状态和被禁言成员列表，需管理员身份调用 |
-| `GetGroupMuteInfoEx(groupID string)` | `[]GroupMuteMemberInfoEx` | 返回被禁言成员 ID、昵称、统一 ID 和禁言结束时间，需管理员身份调用 |
+| `GetGroupMuteInfoEx(groupID string)` | `[]GroupMuteMemberInfoEx` | 解析框架 JSON 的 `list` 全部成员，返回 ID、昵称、统一 ID 和禁言结束时间，需管理员身份调用 |
 | `IsGroupMemberMuted(groupID, userID string)` | `bool` | 查询某人是否被禁言，需管理员身份调用 |
 | `IsGroupMuted(groupID string)` | `bool` | 查询全员禁言是否开启，需管理员身份调用 |
 | `MuteGroupMembers(groupID, userIDs string, seconds int)` | `error` | 设置成员禁言，`seconds` 为 0 表示解除禁言；多个用户 ID 用换行分隔 |
